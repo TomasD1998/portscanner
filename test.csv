@@ -1,0 +1,5 @@
+host,hostname,port,protocol,state,service,banner,response_time_ms
+127.0.0.1,kubernetes.docker.internal,22,tcp,filtered,ssh,,2009.61
+127.0.0.1,kubernetes.docker.internal,80,tcp,filtered,http,,2009.44
+127.0.0.1,kubernetes.docker.internal,443,tcp,filtered,https,,2009.27
+127.0.0.1,kubernetes.docker.internal,3306,tcp,open,mysql,J 8.0.39 Aj_ MR:d-dyM#pcaching_sha2_password,0.97

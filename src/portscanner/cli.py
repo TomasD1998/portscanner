@@ -1,0 +1,290 @@
+"""CLI argument parsing and command handling."""
+import argparse
+import asyncio
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from .export import export_csv, export_json
+from .models import Host, PortState, ScanResult
+from .services import get_common_ports
+
+
+def create_parser() -> argparse.ArgumentParser:
+    """Create the argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="portscanner",
+        description="Fast async TCP port scanner with Rich TUI",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+
+    # Target
+    parser.add_argument(
+        "target",
+        nargs="?",
+        help="Target host (IP or hostname)",
+    )
+
+    # Port selection
+    port_group = parser.add_mutually_exclusive_group()
+    port_group.add_argument(
+        "-p", "--ports",
+        help="Port range (e.g., 1-1000, 22,80,443 or 1-65535)",
+    )
+    port_group.add_argument(
+        "--top",
+        type=int,
+        metavar="N",
+        help="Scan top N most common ports (default: 1000)",
+    )
+    port_group.add_argument(
+        "--all",
+        action="store_true",
+        help="Scan all 65535 ports",
+    )
+
+    # Scan options
+    parser.add_argument(
+        "-c", "--concurrency",
+        type=int,
+        default=500,
+        help="Max concurrent connections (default: 500)",
+    )
+    parser.add_argument(
+        "-t", "--timeout",
+        type=float,
+        default=2.0,
+        help="Connection timeout in seconds (default: 2.0)",
+    )
+    parser.add_argument(
+        "--no-banners",
+        action="store_true",
+        help="Disable banner grabbing",
+    )
+    parser.add_argument(
+        "--no-resolve",
+        action="store_true",
+        help="Disable hostname resolution",
+    )
+
+    # Display options
+    parser.add_argument(
+        "--show-filtered",
+        action="store_true",
+        help="Show filtered ports in results",
+    )
+    parser.add_argument(
+        "--show-closed",
+        action="store_true",
+        help="Show closed ports in results",
+    )
+    parser.add_argument(
+        "--light",
+        action="store_true",
+        help="Use light theme instead of dark",
+    )
+    parser.add_argument(
+        "--no-tui",
+        action="store_true",
+        help="Disable TUI, use simple output",
+    )
+
+    # Output
+    parser.add_argument(
+        "-o", "--output",
+        help="Output file path",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["json", "csv"],
+        default="json",
+        help="Output format (default: json)",
+    )
+
+    # Misc
+    parser.add_argument(
+        "-v", "--version",
+        action="version",
+        version="%(prog)s 0.1.0",
+    )
+    parser.add_argument(
+        "--list-common",
+        action="store_true",
+        help="List common ports and exit",
+    )
+
+    return parser
+
+
+def parse_ports(port_spec: str) -> list[int]:
+    """Parse port specification string into list of ports."""
+    ports = set()
+    for part in port_spec.split(","):
+        part = part.strip()
+        if "-" in part:
+            start, end = part.split("-", 1)
+            start, end = int(start), int(end)
+            if not (1 <= start <= 65535 and 1 <= end <= 65535):
+                raise ValueError(f"Invalid port range: {part}")
+            if start > end:
+                start, end = end, start
+            ports.update(range(start, end + 1))
+        else:
+            port = int(part)
+            if not (1 <= port <= 65535):
+                raise ValueError(f"Invalid port: {port}")
+            ports.add(port)
+    return sorted(ports)
+
+
+def get_ports_from_args(args: argparse.Namespace) -> list[int]:
+    """Determine port list from CLI arguments."""
+    if args.all:
+        return list(range(1, 65536))
+    if args.ports:
+        return parse_ports(args.ports)
+    if args.top:
+        return get_common_ports(args.top)
+    # Default: top 1000
+    return get_common_ports(1000)
+
+
+def validate_args(args: argparse.Namespace) -> Optional[str]:
+    """Validate arguments, return error message if invalid."""
+    if args.list_common:
+        return None
+    if not args.target:
+        return "Target host is required (unless using --list-common)"
+    if args.concurrency < 1:
+        return "Concurrency must be >= 1"
+    if args.concurrency > 10000:
+        return "Concurrency too high (max 10000)"
+    if args.timeout <= 0:
+        return "Timeout must be > 0"
+    if args.timeout > 60:
+        return "Timeout too high (max 60s)"
+    return None
+
+
+def print_common_ports() -> None:
+    """Print list of common ports."""
+    from .services import PORT_SERVICES
+    common = get_common_ports(100)
+    print(f"{'Port':>6}  Service")
+    print("-" * 30)
+    for port in common:
+        service = PORT_SERVICES.get(port, "unknown")
+        print(f"{port:>6}  {service}")
+
+
+def run_cli(args: Optional[list[str]] = None) -> int:
+    """Main CLI entry point."""
+    parser = create_parser()
+    parsed = parser.parse_args(args)
+
+    if parsed.list_common:
+        print_common_ports()
+        return 0
+
+    error = validate_args(parsed)
+    if error:
+        parser.error(error)
+
+    # Import here to avoid circular imports
+    from .scanner import scan_host
+    from .ui import create_ui
+
+    # Setup
+    target = parsed.target
+    ports = get_ports_from_args(parsed)
+
+    # Run scan
+    async def run_scan():
+        result = ScanResult()
+        result.scan_start = datetime.now()
+
+        def progress_callback(done: int, total: int):
+            if parsed.no_tui:
+                # Simple progress
+                if done % 50 == 0 or done == total:
+                    print(f"\rProgress: {done}/{total} ports", end="", flush=True)
+            else:
+                ui.update_progress(done, total)
+
+        with create_ui(
+            dark_mode=not parsed.light,
+            show_filtered=parsed.show_filtered,
+            show_closed=parsed.show_closed,
+        ) as ui:
+            host = await scan_host(
+                target=target,
+                ports=ports,
+                concurrency=parsed.concurrency,
+                timeout=parsed.timeout,
+                grab_banners=not parsed.no_banners,
+                resolve_hostname=not parsed.no_resolve,
+                progress_callback=progress_callback if not parsed.no_tui else None,
+            )
+
+        result.add_host(host)
+        result.scan_end = datetime.now()
+
+        # Output results
+        if parsed.no_tui:
+            print()  # Newline after progress
+            print_host_simple(host, parsed.show_filtered, parsed.show_closed)
+        else:
+            ui.finish(result)
+
+        # Export if requested
+        if parsed.output:
+            output_path = Path(parsed.output)
+            if parsed.format == "json":
+                export_json(result, output_path)
+            else:
+                export_csv(result, output_path)
+            print(f"\nResults saved to {output_path}")
+
+        return 0
+
+    try:
+        return asyncio.run(run_scan())
+    except KeyboardInterrupt:
+        print("\nScan interrupted")
+        return 130
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(run_cli())
+
+
+def print_host_simple(host: Host, show_filtered: bool, show_closed: bool) -> None:
+    """Print host results in simple format."""
+
+    print(f"\nScan results for {host.address}" + (f" ({host.hostname})" if host.hostname else ""))
+    print(f"Scanned {len(host.ports)} ports in {host.duration_seconds:.2f}s")
+    print()
+
+    open_ports = [p for p in host.ports if p.state == PortState.OPEN]
+    if not open_ports and not show_filtered and not show_closed:
+        print("No open ports found")
+        return
+
+    print(f"{'PORT':>6}  {'STATE':<10}  {'SERVICE':<20}  BANNER")
+    print("-" * 80)
+
+    for port in host.ports:
+        if port.state == PortState.OPEN:
+            pass  # Always show
+        elif port.state == PortState.FILTERED and not show_filtered:
+            continue
+        elif port.state == PortState.CLOSED and not show_closed:
+            continue
+
+        banner = port.banner[:60] + "..." if len(port.banner) > 60 else port.banner
+        print(f"{port.number:>6}  {port.state.value:<10}  {port.service:<20}  {banner or '-'}")
