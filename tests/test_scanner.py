@@ -107,8 +107,10 @@ class TestScanner:
 
         with patch("asyncio.open_connection", return_value=(mock_reader, mock_writer)):
             with patch("portscanner.scanner.grab_banner", return_value="Test Banner"):
-                host = await scan_host("127.0.0.1", [80], concurrency=10, timeout=1.0)
+                hosts = await scan_host("127.0.0.1", [80], concurrency=10, timeout=1.0)
 
+        assert len(hosts) == 1
+        host = hosts[0]
         assert len(host.ports) == 1
         port = host.ports[0]
         assert port.number == 80
@@ -118,20 +120,22 @@ class TestScanner:
     @pytest.mark.asyncio
     async def test_scan_host_closed_port(self):
         with patch("asyncio.open_connection", side_effect=ConnectionRefusedError):
-            host = await scan_host("127.0.0.1", [80], concurrency=10, timeout=1.0)
+            hosts = await scan_host("127.0.0.1", [80], concurrency=10, timeout=1.0)
 
-        assert host.ports[0].state == PortState.CLOSED
+        assert len(hosts) == 1
+        assert hosts[0].ports[0].state == PortState.CLOSED
 
     @pytest.mark.asyncio
     async def test_scan_host_filtered_port(self):
         with patch("asyncio.open_connection", side_effect=asyncio.TimeoutError):
-            host = await scan_host("127.0.0.1", [80], concurrency=10, timeout=0.01)
+            hosts = await scan_host("127.0.0.1", [80], concurrency=10, timeout=0.01)
 
-        assert host.ports[0].state == PortState.FILTERED
+        assert len(hosts) == 1
+        assert hosts[0].ports[0].state == PortState.FILTERED
 
     @pytest.mark.asyncio
     async def test_scan_multiple_ports(self):
-        async def mock_connect(host, port):
+        async def mock_connect(target, port):
             if port == 22:
                 mock_reader = AsyncMock()
                 mock_writer = MagicMock()
@@ -142,8 +146,10 @@ class TestScanner:
 
         with patch("asyncio.open_connection", side_effect=mock_connect):
             with patch("portscanner.scanner.grab_banner", return_value="SSH Banner"):
-                host = await scan_host("127.0.0.1", [22, 80, 443], concurrency=10, timeout=1.0)
+                hosts = await scan_host("127.0.0.1", [22, 80, 443], concurrency=10, timeout=1.0)
 
+        assert len(hosts) == 1
+        host = hosts[0]
         states = {p.number: p.state for p in host.ports}
         assert states[22] == PortState.OPEN
         assert states[80] == PortState.CLOSED

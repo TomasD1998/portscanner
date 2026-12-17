@@ -69,6 +69,19 @@ def create_parser() -> argparse.ArgumentParser:
         help="Disable hostname resolution",
     )
 
+    # IP version
+    ip_group = parser.add_mutually_exclusive_group()
+    ip_group.add_argument(
+        "-4", "--ipv4",
+        action="store_true",
+        help="Scan IPv4 addresses only",
+    )
+    ip_group.add_argument(
+        "-6", "--ipv6",
+        action="store_true",
+        help="Scan IPv6 addresses only",
+    )
+
     # Display options
     parser.add_argument(
         "--show-filtered",
@@ -193,12 +206,20 @@ def run_cli(args: Optional[list[str]] = None) -> int:
         parser.error(error)
 
     # Import here to avoid circular imports
-    from .scanner import scan_host
+    from .scanner import IPVersion, scan_host
     from .ui import create_ui
 
     # Setup
     target = parsed.target
     ports = get_ports_from_args(parsed)
+
+    # Determine IP version
+    if parsed.ipv4:
+        ip_version = IPVersion.IPV4
+    elif parsed.ipv6:
+        ip_version = IPVersion.IPV6
+    else:
+        ip_version = IPVersion.DUAL
 
     # Run scan
     async def run_scan():
@@ -218,23 +239,26 @@ def run_cli(args: Optional[list[str]] = None) -> int:
             show_filtered=parsed.show_filtered,
             show_closed=parsed.show_closed,
         ) as ui:
-            host = await scan_host(
+            hosts = await scan_host(
                 target=target,
                 ports=ports,
                 concurrency=parsed.concurrency,
                 timeout=parsed.timeout,
                 grab_banners=not parsed.no_banners,
                 resolve_hostname=not parsed.no_resolve,
+                ip_version=ip_version,
                 progress_callback=progress_callback if not parsed.no_tui else None,
             )
 
-        result.add_host(host)
+        for host in hosts:
+            result.add_host(host)
         result.scan_end = datetime.now()
 
         # Output results
         if parsed.no_tui:
             print()  # Newline after progress
-            print_host_simple(host, parsed.show_filtered, parsed.show_closed)
+            for host in hosts:
+                print_host_simple(host, parsed.show_filtered, parsed.show_closed)
         else:
             ui.finish(result)
 
