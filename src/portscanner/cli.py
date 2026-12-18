@@ -101,6 +101,46 @@ def create_parser() -> argparse.ArgumentParser:
         help="Censys API secret (or set CENSYS_API_SECRET env var)",
     )
 
+    # UDP Scan
+    parser.add_argument(
+        "-u", "--udp",
+        action="store_true",
+        help="Enable UDP scanning (in addition to TCP)",
+    )
+    parser.add_argument(
+        "--udp-ports",
+        help="UDP port range (e.g., 53,67,123 or 1-1000)",
+    )
+    parser.add_argument(
+        "--udp-top",
+        type=int,
+        metavar="N",
+        help="Scan top N common UDP ports (default: 100)",
+    )
+    parser.add_argument(
+        "--udp-only",
+        action="store_true",
+        help="Scan UDP only (skip TCP)",
+    )
+    parser.add_argument(
+        "--udp-concurrency",
+        type=int,
+        default=100,
+        help="Max concurrent UDP connections (default: 100)",
+    )
+    parser.add_argument(
+        "--udp-timeout",
+        type=float,
+        default=3.0,
+        help="UDP timeout in seconds (default: 3.0)",
+    )
+    parser.add_argument(
+        "--udp-retries",
+        type=int,
+        default=2,
+        help="UDP retries for filtered ports (default: 2)",
+    )
+
     # Display options
     parser.add_argument(
         "--show-filtered",
@@ -172,7 +212,7 @@ def parse_ports(port_spec: str) -> list[int]:
 
 
 def get_ports_from_args(args: argparse.Namespace) -> list[int]:
-    """Determine port list from CLI arguments."""
+    """Determine TCP port list from CLI arguments."""
     if args.all:
         return list(range(1, 65536))
     if args.ports:
@@ -181,6 +221,20 @@ def get_ports_from_args(args: argparse.Namespace) -> list[int]:
         return get_common_ports(args.top)
     # Default: top 1000
     return get_common_ports(1000)
+
+
+def get_udp_ports_from_args(args: argparse.Namespace) -> list[int]:
+    """Determine UDP port list from CLI arguments."""
+    if args.udp_ports:
+        return parse_ports(args.udp_ports)
+    if args.udp_top:
+        from .udp_scanner import get_common_udp_ports
+        return get_common_udp_ports(args.udp_top)
+    if args.udp or args.udp_only:
+        # Default UDP ports when --udp flag is used
+        from .udp_scanner import get_common_udp_ports
+        return get_common_udp_ports(100)
+    return []
 
 
 def validate_args(args: argparse.Namespace) -> Optional[str]:
@@ -231,6 +285,7 @@ def run_cli(args: Optional[list[str]] = None) -> int:
     # Setup
     target = parsed.target
     ports = get_ports_from_args(parsed)
+    udp_ports = get_udp_ports_from_args(parsed)
 
     # Determine IP version
     if parsed.ipv4:
@@ -253,25 +308,72 @@ def run_cli(args: Optional[list[str]] = None) -> int:
             else:
                 ui.update_progress(done, total)
 
+        all_hosts = []
+        tcp_hosts = []
+        udp_hosts = []
+
         with create_ui(
             dark_mode=not parsed.light,
             show_filtered=parsed.show_filtered,
             show_closed=parsed.show_closed,
         ) as ui:
-            hosts = await scan_host(
-                target=target,
-                ports=ports,
-                concurrency=parsed.concurrency,
-                timeout=parsed.timeout,
-                grab_banners=not parsed.no_banners,
-                resolve_hostname=not parsed.no_resolve,
-                ip_version=ip_version,
-                progress_callback=progress_callback if not parsed.no_tui else None,
-            )
+            # TCP scan (unless --udp-only)
+            if not parsed.udp_only:
+                if not parsed.no_tui:
+                    print("\n[1/2] Scanning TCP ports...")
+                tcp_hosts = await scan_host(
+                    target=target,
+                    ports=ports,
+                    concurrency=parsed.concurrency,
+                    timeout=parsed.timeout,
+                    grab_banners=not parsed.no_banners,
+                    resolve_hostname=not parsed.no_resolve,
+                    ip_version=ip_version,
+                    progress_callback=progress_callback if not parsed.no_tui else None,
+                )
+                all_hosts.extend(tcp_hosts)
+
+            # UDP scan (if --udp or --udp-only)
+            if parsed.udp or parsed.udp_only:
+                if not parsed.no_tui:
+                    print("\n[2/2] Scanning UDP ports...")
+                else:
+                    print("\nScanning UDP ports...", flush=True)
+
+                from .udp_scanner import scan_udp_host
+
+                # Use first host's resolved addresses for UDP scan
+                udp_target = target
+                if tcp_hosts and tcp_hosts[0].address != target:
+                    udp_target = tcp_hosts[0].address
+
+                udp_host = await scan_udp_host(
+                    target=udp_target,
+                    ports=udp_ports,
+                    concurrency=parsed.udp_concurrency,
+                    timeout=parsed.udp_timeout,
+                    retries=parsed.udp_retries,
+                    progress_callback=progress_callback if not parsed.no_tui else None,
+                )
+
+                # Merge UDP results with TCP hosts (same IP)
+                udp_hosts = [udp_host]
+                for udp_host in udp_hosts:
+                    merged = False
+                    for tcp_host in tcp_hosts:
+                        if tcp_host.address == udp_host.address:
+                            # Merge UDP ports into TCP host
+                            tcp_host.ports.extend(udp_host.ports)
+                            tcp_host.ports.sort()
+                            merged = True
+                            break
+                    if not merged:
+                        # Add as new host (no TCP scan for this IP)
+                        all_hosts.append(udp_host)
 
         # Enrichment
         enrichment_data = {}
-        if parsed.enrich:
+        if parsed.enrich and all_hosts:
             if not parsed.no_tui:
                 print("\nEnriching results...")
             else:
@@ -294,7 +396,7 @@ def run_cli(args: Optional[list[str]] = None) -> int:
                 print(msg, file=sys.stderr)
 
             enriched = await enrich_hosts(
-                hosts,
+                all_hosts,
                 shodan_key=shodan_key if parsed.enrich in ("shodan", "both") else None,
                 censys_id=censys_id if parsed.enrich in ("censys", "both") else None,
                 censys_secret=censys_secret if parsed.enrich in ("censys", "both") else None,
@@ -304,14 +406,14 @@ def run_cli(args: Optional[list[str]] = None) -> int:
                 if enrichments:
                     enrichment_data[host.address] = enrichments
 
-        for host in hosts:
+        for host in all_hosts:
             result.add_host(host)
         result.scan_end = datetime.now()
 
         # Output results
         if parsed.no_tui:
             print()  # Newline after progress
-            for host in hosts:
+            for host in all_hosts:
                 print_host_simple(host, parsed.show_filtered, parsed.show_closed)
                 # Print enrichment summary
                 if host.address in enrichment_data:
@@ -366,8 +468,8 @@ def print_host_simple(host: Host, show_filtered: bool, show_closed: bool) -> Non
         print("No open ports found")
         return
 
-    print(f"{'PORT':>6}  {'STATE':<10}  {'SERVICE':<20}  BANNER")
-    print("-" * 80)
+    print(f"{'PORT':>6}  {'PROTO':<4}  {'STATE':<10}  {'SERVICE':<20}  BANNER")
+    print("-" * 85)
 
     for port in host.ports:
         if port.state == PortState.OPEN:
@@ -378,4 +480,8 @@ def print_host_simple(host: Host, show_filtered: bool, show_closed: bool) -> Non
             continue
 
         banner = port.banner[:60] + "..." if len(port.banner) > 60 else port.banner
-        print(f"{port.number:>6}  {port.state.value:<10}  {port.service:<20}  {banner or '-'}")
+        proto = getattr(port, 'protocol', 'tcp')
+        print(
+            f"{port.number:>6}  {proto:<4}  {port.state.value:<10}  "
+            f"{port.service:<20}  {banner or '-'}"
+        )

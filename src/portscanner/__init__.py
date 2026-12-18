@@ -1,4 +1,4 @@
-"""Port Scanner - Fast async TCP port scanner with Rich TUI."""
+"""Port Scanner - Fast async TCP/UDP port scanner with Rich TUI."""
 
 __version__ = "0.1.0"
 __author__ = "Tu Nombre"
@@ -9,6 +9,7 @@ from .export import export_csv, export_json
 from .models import Host, Port, PortState, ScanResult
 from .scanner import PortScanner, ScanConfig, scan_host
 from .services import PORT_SERVICES, get_common_ports, get_service_name
+from .udp_scanner import UDPScanConfig, UDPScanner, get_common_udp_ports, scan_udp_host
 
 __all__ = [
     "__version__",
@@ -25,4 +26,8 @@ __all__ = [
     "grab_banner",
     "export_json",
     "export_csv",
+    "UDPScanner",
+    "UDPScanConfig",
+    "scan_udp_host",
+    "get_common_udp_ports",
 ]

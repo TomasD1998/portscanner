@@ -81,6 +81,7 @@ class PortScannerUI:
     def _setup_table(self) -> None:
         """Initialize results table columns."""
         self._table.add_column("Port", justify="right", style="bold", width=6)
+        self._table.add_column("Proto", justify="center", width=5)
         self._table.add_column("State", justify="center", width=10)
         self._table.add_column("Service", style=self.colors["service"], width=20)
         self._table.add_column("Banner", style=self.colors["banner"], ratio=1)
@@ -149,9 +150,11 @@ class PortScannerUI:
 
         state_text = Text(port.state.value.upper(), style=self._get_state_style(port.state))
         banner_text = port.banner[:100] + "..." if len(port.banner) > 100 else port.banner
+        proto = getattr(port, 'protocol', 'tcp')
 
         self._table.add_row(
             str(port.number),
+            proto,
             state_text,
             port.service or "—",
             banner_text or "—",
@@ -201,6 +204,7 @@ class PortScannerUI:
             title += f" ({host.hostname})"
         table = Table(box=ROUNDED, title=title)
         table.add_column("Port", justify="right", style="bold", width=6)
+        table.add_column("Proto", justify="center", width=5)
         table.add_column("State", justify="center", width=10)
         table.add_column("Service", style=self.colors["service"], width=20)
         table.add_column("Banner", style=self.colors["banner"], ratio=1)
@@ -212,9 +216,11 @@ class PortScannerUI:
 
             state_text = Text(port.state.value.upper(), style=self._get_state_style(port.state))
             banner_text = port.banner[:120] + "..." if len(port.banner) > 120 else port.banner
+            proto = getattr(port, 'protocol', 'tcp')
 
             table.add_row(
                 str(port.number),
+                proto,
                 state_text,
                 port.service or "—",
                 banner_text or "—",
