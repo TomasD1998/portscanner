@@ -82,6 +82,25 @@ def create_parser() -> argparse.ArgumentParser:
         help="Scan IPv6 addresses only",
     )
 
+    # Enrichment
+    parser.add_argument(
+        "--enrich",
+        choices=["shodan", "censys", "both"],
+        help="Enrich results with Shodan/Censys data (requires API keys)",
+    )
+    parser.add_argument(
+        "--shodan-key",
+        help="Shodan API key (or set SHODAN_API_KEY env var)",
+    )
+    parser.add_argument(
+        "--censys-id",
+        help="Censys API ID (or set CENSYS_API_ID env var)",
+    )
+    parser.add_argument(
+        "--censys-secret",
+        help="Censys API secret (or set CENSYS_API_SECRET env var)",
+    )
+
     # Display options
     parser.add_argument(
         "--show-filtered",
@@ -250,6 +269,41 @@ def run_cli(args: Optional[list[str]] = None) -> int:
                 progress_callback=progress_callback if not parsed.no_tui else None,
             )
 
+        # Enrichment
+        enrichment_data = {}
+        if parsed.enrich:
+            if not parsed.no_tui:
+                print("\nEnriching results...")
+            else:
+                print("\nEnriching results...", flush=True)
+
+            from .enrich import enrich_hosts, get_censys_credentials, get_shodan_key
+
+            shodan_key = parsed.shodan_key or get_shodan_key()
+            censys_id, censys_secret = get_censys_credentials()
+            censys_id = parsed.censys_id or censys_id
+            censys_secret = parsed.censys_secret or censys_secret
+
+            # Validate keys based on enrichment type
+            if parsed.enrich in ("shodan", "both") and not shodan_key:
+                msg = "Warning: Shodan enrichment requested but no API key provided"
+                print(msg, file=sys.stderr)
+            if parsed.enrich in ("censys", "both") and not (censys_id and censys_secret):
+                msg = ("Warning: Censys enrichment requested but no API "
+                       "credentials provided")
+                print(msg, file=sys.stderr)
+
+            enriched = await enrich_hosts(
+                hosts,
+                shodan_key=shodan_key if parsed.enrich in ("shodan", "both") else None,
+                censys_id=censys_id if parsed.enrich in ("censys", "both") else None,
+                censys_secret=censys_secret if parsed.enrich in ("censys", "both") else None,
+            )
+
+            for host, enrichments in enriched:
+                if enrichments:
+                    enrichment_data[host.address] = enrichments
+
         for host in hosts:
             result.add_host(host)
         result.scan_end = datetime.now()
@@ -259,6 +313,19 @@ def run_cli(args: Optional[list[str]] = None) -> int:
             print()  # Newline after progress
             for host in hosts:
                 print_host_simple(host, parsed.show_filtered, parsed.show_closed)
+                # Print enrichment summary
+                if host.address in enrichment_data:
+                    for enrich in enrichment_data[host.address]:
+                        src = enrich.source.upper()
+                        loc = f"{enrich.country}, {enrich.city}"
+                        org = f"{enrich.org} (ASN: {enrich.asn})"
+                        print(f"  [{src}] {loc} - {org}")
+                        if enrich.ports:
+                            ports_str = ", ".join(map(str, enrich.ports))
+                            print(f"    Known ports: {ports_str}")
+                        if enrich.vulns:
+                            vulns_str = ", ".join(enrich.vulns)
+                            print(f"    Vulnerabilities: {vulns_str}")
         else:
             ui.finish(result)
 
@@ -266,9 +333,9 @@ def run_cli(args: Optional[list[str]] = None) -> int:
         if parsed.output:
             output_path = Path(parsed.output)
             if parsed.format == "json":
-                export_json(result, output_path)
+                export_json(result, output_path, enrichment_data=enrichment_data)
             else:
-                export_csv(result, output_path)
+                export_csv(result, output_path, enrichment_data=enrichment_data)
             print(f"\nResults saved to {output_path}")
 
         return 0
