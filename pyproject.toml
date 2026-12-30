@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "portscanner"
-version = "0.1.0"
-description = "Fast async TCP port scanner with Rich TUI"
+version = "0.2.0"
+description = "Fast async TCP/UDP port scanner with Rich TUI and CustomTkinter GUI"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.8"
@@ -38,9 +38,16 @@ dev = [
     "pytest-asyncio>=0.21.0",
     "ruff>=0.1.0",
 ]
+gui = [
+    "customtkinter>=5.2.0",
+]
+full = [
+    "customtkinter>=5.2.0",
+]
 
 [project.scripts]
 portscanner = "portscanner.__main__:main"
+portscanner-gui = "portscanner.gui_main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -49,6 +56,10 @@ where = ["src"]
 line-length = 100
 target-version = "py38"
 select = ["E", "F", "I", "UP", "W"]
+ignore = ["E501"]
+
+[tool.ruff.per-file-ignores]
+"src/portscanner/gui/*.py" = ["E501"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
